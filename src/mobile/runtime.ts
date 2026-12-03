@@ -1,5 +1,5 @@
 import { Buffer } from 'buffer'
-import { Capacitor } from '@capacitor/core'
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core'
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
 import type { FileWriter, NetworkInterfaceInfo, Runtime, SocketError, TcpSocket, UdpSocket } from '@core/runtime'
 import { BoostlineNet } from './plugins'
@@ -121,6 +121,91 @@ class NativeTcpSocket implements TcpSocket {
 const sockets = new Map<string, NativeTcpSocket>()
 let listening = false
 
+// --------------------------------------------------------------------- UDP
+
+const udpSockets = new Map<string, NativeUdpSocket>()
+
+/** A UDP socket backed by the native plugin, with the events of Node's dgram.Socket. */
+class NativeUdpSocket implements UdpSocket {
+  private readonly listeners = new Map<string, { fn: Listener; once: boolean }[]>()
+  private id: string | null = null
+  private closed = false
+  private _handle: PluginListenerHandle | null = null
+
+  on(event: string, fn: Listener): this {
+    this.listeners.set(event, [...(this.listeners.get(event) ?? []), { fn, once: false }])
+    return this
+  }
+
+  once(event: string, fn: Listener): this {
+    this.listeners.set(event, [...(this.listeners.get(event) ?? []), { fn, once: true }])
+    return this
+  }
+
+  off(event: string, fn: Listener): this {
+    this.listeners.set(event, (this.listeners.get(event) ?? []).filter((l) => l.fn !== fn))
+    return this
+  }
+
+  emit(event: string, ...args: unknown[]): void {
+    const list = this.listeners.get(event) ?? []
+    this.listeners.set(event, list.filter((l) => !l.once))
+    for (const l of list) (l.fn as (...a: unknown[]) => void)(...args)
+  }
+
+  /** Bind to a port; starts listening for UDP data from the native side. */
+  bind(opts: { port: number; address?: string }, callback: () => void): void {
+    if (this.closed) { callback(); return }
+    if (this.id) { callback(); return } // Already bound
+
+    BoostlineNet.udpBind({ port: opts.port || 0 }).then(
+      ({ id: socketId }) => {
+        this.id = socketId
+        udpSockets.set(socketId, this)
+
+        BoostlineNet.addListener('udpData', (e) => {
+          if (e.id !== this.id) return
+          const msg = Buffer.from(e.data, 'base64')
+          const rinfo = { address: e.address, port: e.port }
+          this.emit('message', msg, rinfo)
+        }).then((handle) => {
+          this._handle = handle
+          callback()
+        })
+      },
+      () => callback()
+    )
+  }
+
+  setBroadcast(flag: boolean): void {
+    // Broadcast is always enabled on Android. No-op on iOS (unsupported).
+  }
+
+  send(msg: Uint8Array, port: number, address: string, callback: (err: Error | null) => void): void {
+    if (this.closed || !this.id) {
+      callback(new Error('Socket not bound'))
+      return
+    }
+    const base64 = Buffer.from(msg).toString('base64')
+    BoostlineNet.udpSend({ id: this.id, data: base64, host: address, port }).then(
+      () => callback(null),
+      (err: Error) => callback(err)
+    )
+  }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    if (this.id) {
+      void BoostlineNet.udpClose({ id: this.id }).catch(() => undefined)
+      udpSockets.delete(this.id)
+    }
+    this._handle?.remove()
+    this.emit('close')
+  }
+}
+
+/** Start persistent listener for TCP events on native platforms. */
 function listen(): void {
   if (listening || !Capacitor.isNativePlatform()) return
   listening = true
@@ -129,6 +214,11 @@ function listen(): void {
     netStats.closes++
     sockets.get(e.id)?.fail(e.error, e.code)
   })
+}
+
+/** Returns true if the platform supports UDP (Android does; iOS does not for broadcast). */
+function supportsUdp(): boolean {
+  return Capacitor.getPlatform() === 'android'
 }
 
 let interfaces: Record<string, NetworkInterfaceInfo[]> = {}
@@ -193,6 +283,10 @@ export const mobileRuntime: Runtime = {
     return new NativeTcpSocket(host, port)
   },
   createUdpSocket: (): UdpSocket => {
+    if (supportsUdp()) {
+      // Android: full UDP support including broadcast for BMW gateway discovery (port 6811).
+      return new NativeUdpSocket()
+    }
     // iOS only allows UDP broadcast with an Apple-granted entitlement; the adapter is
     // found by probing likely addresses over TCP instead.
     throw new Error('UDP broadcast is not available on this device')

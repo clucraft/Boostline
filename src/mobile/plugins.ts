@@ -1,7 +1,9 @@
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 
 /**
- * Native networking for the vehicle connection (ios/App/App/BoostlineNetPlugin.swift).
+ * Native networking for the vehicle connection.
+ * iOS: ios/App/App/BoostlineNetPlugin.swift (TCP + interfaces only; UDP broadcast blocked).
+ * Android: android/app/src/main/java/.../plugins/BoostlineNetPlugin.java (TCP + UDP).
  * Socket data crosses the bridge base64-encoded.
  */
 export interface BoostlineNetPlugin {
@@ -9,12 +11,17 @@ export interface BoostlineNetPlugin {
   tcpConnect(opts: { host: string; port: number; timeoutMs: number }): Promise<{ id: string }>
   tcpWrite(opts: { id: string; data: string }): Promise<void>
   tcpClose(opts: { id: string }): Promise<void>
+  /** Binds a UDP socket; resolves with the socket id. */
+  udpBind(opts: { port?: number }): Promise<{ id: string }>
+  udpSend(opts: { id: string; data: string; host: string; port: number }): Promise<void>
+  udpClose(opts: { id: string }): Promise<void>
   /** IPv4 addresses of the device's interfaces (WiFi, USB Ethernet…). */
   interfaces(): Promise<{ interfaces: { name: string; address: string; netmask: string; internal: boolean }[] }>
   /** CI test hook: launch environment (see src/mobile/smoke.ts). Empty in normal use. */
   launchOptions(): Promise<{ autoconnect?: string; captureSeconds?: string; importBmw?: string }>
   addListener(event: 'tcpData', listener: (e: { id: string; data: string }) => void): Promise<PluginListenerHandle>
   addListener(event: 'tcpClose', listener: (e: { id: string; error?: string; code?: string }) => void): Promise<PluginListenerHandle>
+  addListener(event: 'udpData', listener: (e: { id: string; data: string; address: string; port: number }) => void): Promise<PluginListenerHandle>
 }
 
 /** Downloads bmw-unified-db and runs SQL against it (ios/App/App/BoostlineDataPlugin.swift). */
@@ -43,6 +50,9 @@ export const BoostlineNet = registerPlugin<BoostlineNetPlugin>('BoostlineNet', {
     tcpConnect: unavailable,
     tcpWrite: unavailable,
     tcpClose: unavailable,
+    udpBind: async () => ({ id: '' }),
+    udpSend: unavailable,
+    udpClose: async () => undefined,
     interfaces: async () => ({ interfaces: [] }),
     launchOptions: async () => ({}),
     addListener: async () => ({ remove: async () => undefined })
