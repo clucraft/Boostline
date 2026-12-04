@@ -136,7 +136,11 @@ export function createMobileApi(): BoostlineApi {
     connect: async (opts: ConnectOptions) => {
       console.log('[mobile-api] connect called with kind:', opts.kind, 'host:', opts.host)
       try {
-        await refreshInterfaces().catch(() => undefined)
+        try {
+          await refreshInterfaces()
+        } catch (refreshErr: unknown) {
+          console.error('[mobile-api] refreshInterfaces failed:', refreshErr instanceof Error ? refreshErr.message : refreshErr)
+        }
         console.log('[mobile-api] interfaces refreshed, calling session.connect')
         const result = await session.connect(opts)
         console.log('[mobile-api] session.connect returned:', result)

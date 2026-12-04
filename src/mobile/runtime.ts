@@ -268,7 +268,7 @@ export async function refreshInterfaces(): Promise<void> {
     console.log('[mobile-runtime] refreshInterfaces: native returned', list.length, 'raw entries')
     const next: Record<string, NetworkInterfaceInfo[]> = {}
     // WiFi and wired (en*, eth*, usb* or lo*) only: not cellular (pdp_ip*), VPN (utun*) or peer-to-peer links.
-    for (const i of list.filter((x) => /^(en|eth|usb|lo)\d/.test(x.name))) {
+    for (const i of list.filter((x) => /^(en|eth|usb|lo)\w*/.test(x.name))) {
       next[i.name] = [...(next[i.name] ?? []), { address: i.address, netmask: i.netmask, family: 'IPv4', internal: i.internal }]
       console.log('[mobile-runtime] refreshInterfaces:', i.name, i.address, i.netmask)
     }
