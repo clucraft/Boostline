@@ -2097,3 +2097,54 @@ input[type='range'] {
   grid-template-columns: 1fr 1fr;
   gap: 18px;
 }
+
+/* Diagnostic log viewer */
+.log-viewer {
+  flex: 1;
+  overflow-y: auto;
+  background: #080809;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.log-entry {
+  display: flex;
+  gap: 8px;
+  padding: 2px 4px;
+  border-radius: 3px;
+}
+.log-entry:hover {
+  background: #111113;
+}
+.log-time {
+  flex: none;
+  color: var(--muted);
+  min-width: 70px;
+}
+.log-msg {
+  flex: 1;
+  word-break: break-all;
+}
+.log-error {
+  color: #ff6b6b;
+}
+.log-warn {
+  color: #ffd93d;
+}
+.log-empty {
+  color: var(--muted);
+  text-align: center;
+  padding: 40px 20px;
+  font-style: italic;
+}
+.page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+  gap: 12px;
+  flex-wrap: wrap;
+}

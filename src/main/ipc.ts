@@ -189,4 +189,7 @@ export function registerIpc(session: Session, getWindow: () => BrowserWindow | n
       else win.maximize()
     } else win.close()
   })
+
+  // Mobile logs not available on desktop; return empty array.
+  ipcMain.handle(IPC.getMobileLogs, () => [])
 }

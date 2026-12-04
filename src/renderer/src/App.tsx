@@ -3,18 +3,20 @@ import { api, useApp, type Page } from './store'
 import { liveBuffer } from './lib/liveBuffer'
 import { AppHeader } from './components/AppHeader'
 import { Toasts } from './components/ui'
-import { AnalyzeIcon, DragIcon, DynoIcon, LiveIcon, SettingsIcon } from './components/icons'
+import { AnalyzeIcon, DragIcon, DynoIcon, LiveIcon, LogsIcon, SettingsIcon } from './components/icons'
 import { LivePage } from './pages/LivePage'
 import { AnalyzePage } from './pages/AnalyzePage'
 import { DynoPage } from './pages/DynoPage'
 import { DragPage } from './pages/DragPage'
 import { SettingsPage } from './pages/SettingsPage'
+import { LogsPage } from './pages/LogsPage'
 
 const SECTIONS: { page: Page; label: string; icon: ReactNode }[] = [
   { page: 'live', label: 'Live', icon: <LiveIcon size={22} /> },
   { page: 'analyze', label: 'Analyze', icon: <AnalyzeIcon size={22} /> },
   { page: 'dyno', label: 'Dyno', icon: <DynoIcon size={22} /> },
-  { page: 'drag', label: 'Drag', icon: <DragIcon size={22} /> }
+  { page: 'drag', label: 'Drag', icon: <DragIcon size={22} /> },
+  { page: 'logs', label: 'Logs', icon: <LogsIcon size={22} /> }
 ]
 
 export function App() {
@@ -86,6 +88,7 @@ export function App() {
               <DragPage />
             </div>
             {page === 'settings' && <SettingsPage />}
+            {page === 'logs' && <LogsPage />}
           </>
         )}
       </main>

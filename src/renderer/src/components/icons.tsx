@@ -58,5 +58,6 @@ export {
   ClockCounterClockwise as HistoryIcon,
   SquaresFour as TilesIcon,
   Eye as ShowIcon,
-  EyeSlash as HideIcon
+  EyeSlash as HideIcon,
+  List as LogsIcon
 } from '@phosphor-icons/react'

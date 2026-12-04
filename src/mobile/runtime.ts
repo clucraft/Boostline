@@ -123,6 +123,32 @@ class NativeTcpSocket implements TcpSocket {
   }
 }
 
+const MAX_LOG_ENTRIES = 200
+
+/** Simple in-memory log buffer so the user can check diagnostics on-device. */
+export const appLogs: { time: string; msg: string }[] = []
+
+function appendLog(msg: string): void {
+  appLogs.push({ time: new Date().toLocaleTimeString(), msg })
+  if (appLogs.length > MAX_LOG_ENTRIES) appLogs.shift()
+}
+
+const origConsoleLog = typeof console.log !== 'undefined' ? console.log : null
+console.log = (...args: unknown[]): void => {
+  origConsoleLog?.apply(console, args)
+  appendLog(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
+}
+const origConsoleError = typeof console.error !== 'undefined' ? console.error : null
+console.error = (...args: unknown[]): void => {
+  origConsoleError?.apply(console, args)
+  appendLog('ERROR: ' + args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
+}
+const origConsoleWarn = typeof console.warn !== 'undefined' ? console.warn : null
+console.warn = (...args: unknown[]): void => {
+  origConsoleWarn?.apply(console, args)
+  appendLog('WARN: ' + args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
+}
+
 const sockets = new Map<string, NativeTcpSocket>()
 let listening = false
 

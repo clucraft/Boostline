@@ -9,9 +9,10 @@ import { runProbe } from '@core/vehicle/probe'
 import { readBmwDataPack, type SqlReader } from '@core/bmwdata/importDb'
 import { summarizeBmwData } from '@core/bmwdata/summary'
 import type { BmwDataPack } from '@core/bmwdata/types'
-import { refreshInterfaces } from './runtime'
+import { refreshInterfaces, appLogs } from './runtime'
 import { BoostlineData } from './plugins'
 import { clearBmwData, dataPath, loadBmwData, loadPresets, loadSettings, saveBmwData, savePresets, saveSettings } from './storage'
+import type { MobileLogEntry } from '@shared/ipc'
 
 declare const __APP_VERSION__: string
 
@@ -287,6 +288,9 @@ export function createMobileApi(): BoostlineApi {
     openDataDir: async () => undefined,
     chooseDataDir: async () => null,
     windowControl: () => undefined,
-    onMaximized: () => () => undefined
+    onMaximized: () => () => undefined,
+
+    // In-app diagnostic logs so the user can check on-device while connected to the car.
+    getMobileLogs: async (): Promise<MobileLogEntry[]> => clone(appLogs),
   }
 }
