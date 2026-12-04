@@ -218,9 +218,9 @@ public class BoostlineNetPlugin extends Plugin {
             Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
             if (interfaces != null) {
                 for (NetworkInterface iface : Collections.list(interfaces)) {
-                    // Only IPv4 interfaces with names matching en* or lo*
+                    // Only IPv4 interfaces with names matching en*, eth*, usb* or lo*
                     String name = iface.getName();
-                    if (!name.matches("^(en|lo)\\d+$")) {
+                    if (!name.matches("^(en|eth|usb|lo)\\d+$")) {
                         continue;
                     }
 
