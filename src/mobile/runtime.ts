@@ -25,6 +25,7 @@ class NativeTcpSocket implements TcpSocket {
   private pendingWrites: Uint8Array[] = []
 
   constructor(host: string, port: number) {
+    console.log('[native-tcp] tcpConnect called to', host + ':' + port, 'timeout:', CONNECT_TIMEOUT_MS, 'ms')
     BoostlineNet.tcpConnect({ host, port, timeoutMs: CONNECT_TIMEOUT_MS }).then(
       ({ id }) => {
         if (this.closed) {
@@ -34,11 +35,15 @@ class NativeTcpSocket implements TcpSocket {
         this.id = id
         netStats.connects++
         sockets.set(id, this)
+        console.log('[native-tcp] tcpConnect success, id:', id)
         for (const data of this.pendingWrites) this.write(data)
         this.pendingWrites = []
         this.emit('connect')
       },
-      (err: Error & { code?: string }) => this.fail(err.message, err.code)
+      (err: Error & { code?: string }) => {
+        console.error('[native-tcp] tcpConnect ERROR:', err.message, 'code:', err.code)
+        this.fail(err.message, err.code)
+      }
     )
   }
 
@@ -158,10 +163,12 @@ class NativeUdpSocket implements UdpSocket {
     if (this.closed) { callback(); return }
     if (this.id) { callback(); return } // Already bound
 
+    console.log('[native-udp] udpBind called with port:', opts.port || 0)
     BoostlineNet.udpBind({ port: opts.port || 0 }).then(
       ({ id: socketId }) => {
         this.id = socketId
         udpSockets.set(socketId, this)
+        console.log('[native-udp] udpBind success, socketId:', socketId)
 
         BoostlineNet.addListener('udpData', (e) => {
           if (e.id !== this.id) return
@@ -170,10 +177,14 @@ class NativeUdpSocket implements UdpSocket {
           this.emit('message', msg, rinfo)
         }).then((handle) => {
           this._handle = handle
+          console.log('[native-udp] udpData listener registered')
           callback()
         })
       },
-      () => callback()
+      (err: Error) => {
+        console.error('[native-udp] udpBind ERROR:', err)
+        callback()
+      }
     )
   }
 
@@ -225,11 +236,22 @@ let interfaces: Record<string, NetworkInterfaceInfo[]> = {}
 
 /** Reads the device's network interfaces (call before connecting; the runtime API is synchronous). */
 export async function refreshInterfaces(): Promise<void> {
-  const { interfaces: list } = await BoostlineNet.interfaces()
-  const next: Record<string, NetworkInterfaceInfo[]> = {}
-  // WiFi and wired (en*, eth*, usb* or lo*) only: not cellular (pdp_ip*), VPN (utun*) or peer-to-peer links.
-  for (const i of list.filter((x) => /^(en|eth|usb|lo)\d/.test(x.name))) next[i.name] = [...(next[i.name] ?? []), { address: i.address, netmask: i.netmask, family: 'IPv4', internal: i.internal }]
-  interfaces = next
+  console.log('[mobile-runtime] refreshInterfaces: starting')
+  try {
+    const { interfaces: list } = await BoostlineNet.interfaces()
+    console.log('[mobile-runtime] refreshInterfaces: native returned', list.length, 'raw entries')
+    const next: Record<string, NetworkInterfaceInfo[]> = {}
+    // WiFi and wired (en*, eth*, usb* or lo*) only: not cellular (pdp_ip*), VPN (utun*) or peer-to-peer links.
+    for (const i of list.filter((x) => /^(en|eth|usb|lo)\d/.test(x.name))) {
+      next[i.name] = [...(next[i.name] ?? []), { address: i.address, netmask: i.netmask, family: 'IPv4', internal: i.internal }]
+      console.log('[mobile-runtime] refreshInterfaces:', i.name, i.address, i.netmask)
+    }
+    console.log('[mobile-runtime] refreshInterfaces: filtered to', Object.keys(next).length, 'interfaces')
+    interfaces = next
+  } catch (err) {
+    console.error('[mobile-runtime] refreshInterfaces ERROR:', err)
+    throw err
+  }
 }
 
 /** Paths are relative to the app's Documents folder. */

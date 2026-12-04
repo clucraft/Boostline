@@ -263,6 +263,17 @@ public class BoostlineNetPlugin extends Plugin {
         call.resolve(new JSObject());
     }
 
+    @PluginMethod
+    public void log(PluginCall call) {
+        String message = call.getString("message");
+        if (message != null) {
+            android.util.Log.d("BoostlineNet", message);
+            call.resolve();
+        } else {
+            call.reject("message is required");
+        }
+    }
+
     // ------------------------------------------------------------------- Internals
 
     /** Start a background receiver for TCP data on this connection. */
