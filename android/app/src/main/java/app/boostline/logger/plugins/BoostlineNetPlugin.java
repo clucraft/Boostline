@@ -6,13 +6,6 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
-import android.content.Context;
-import android.net.ConnectivityManager;
-import android.net.LinkAddress;
-import android.net.LinkProperties;
-import android.net.Network;
-import android.net.NetworkCapabilities;
-
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InterfaceAddress;
@@ -47,69 +40,6 @@ public class BoostlineNetPlugin extends Plugin {
     private final Map<String, TcpConnection> tcpConnections = new ConcurrentHashMap<>();
     private final Map<String, UdpConnection> udpConnections = new ConcurrentHashMap<>();
 
-    /** Best Ethernet/USB bind address, resolved lazily from ConnectivityManager. */
-    private InetAddress ethernetBindAddr;
-    /** Cached ConnectivityManager, initialized in load(). */
-    private ConnectivityManager connectivityManager;
-
-    @Override
-    public void load() {
-        super.load();
-        connectivityManager =
-                (ConnectivityManager) getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
-    }
-
-    /** Resolves the Ethernet/USB interface address via ConnectivityManager (API 21+). */
-    private InetAddress resolveEthernetBindAddr() {
-        if (ethernetBindAddr != null) return ethernetBindAddr;
-        try {
-            ConnectivityManager cm = connectivityManager;
-            if (cm == null || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.LOLLIPOP) {
-                return null;
-            }
-            Network[] networks = cm.getAllNetworks();
-            if (networks != null) {
-                for (Network net : networks) {
-                    NetworkCapabilities caps = cm.getNetworkCapabilities(net);
-                    if (caps != null
-                            && (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-                                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_USB))) {
-                        android.util.Log.d("BoostlineNet", "Found Ethernet/USB network: " + net);
-                        try {
-                            java.net.NetworkInterface iface = java.net.NetworkInterface.getByInetAddress(
-                                    findIPv4Address(cm, net));
-                            if (iface != null && !iface.isLoopback()) {
-                                InetAddress bindAddr = iface.getInetAddresses().nextElement();
-                                android.util.Log.d("BoostlineNet", "Ethernet bind address: " + bindAddr.getHostAddress());
-                                ethernetBindAddr = bindAddr;
-                                return bindAddr;
-                            }
-                        } catch (java.net.SocketException ignored) {
-                            // Interface may have disappeared
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            android.util.Log.w("BoostlineNet", "Cannot resolve Ethernet address: " + e.getMessage());
-        }
-        return null;
-    }
-
-    /** Gets the primary IPv4 address from a Network's LinkProperties. */
-    private InetAddress findIPv4Address(ConnectivityManager cm, Network network) {
-        android.net.LinkProperties lp = cm.getLinkProperties(network);
-        if (lp != null) {
-            for (android.net.LinkAddress la : lp.getLinkAddresses()) {
-                InetAddress addr = la.getAddress();
-                if (addr instanceof java.net.Inet4Address && !addr.isLoopbackAddress()) {
-                    return addr;
-                }
-            }
-        }
-        return null;
-    }
-
     @PluginMethod
     public void tcpConnect(PluginCall call) {
         String host = call.getString("host");
@@ -134,13 +64,6 @@ public class BoostlineNetPlugin extends Plugin {
                 socket.setTcpNoDelay(true);
                 socket.setKeepAlive(true);
                 socket.setSoTimeout(timeoutMs);
-
-                // Bind to the Ethernet interface if available, especially for 169.254.x.x targets.
-                InetAddress bindAddr = resolveEthernetBindAddr();
-                if (bindAddr != null) {
-                    socket.bind(new java.net.InetSocketAddress(bindAddr, 0));
-                    android.util.Log.d("BoostlineNet", "TCP bound to Ethernet: " + bindAddr.getHostAddress() + " -> " + host + ":" + port);
-                }
 
                 // Connect with timeout
                 SocketAddress address = new java.net.InetSocketAddress(InetAddress.getByName(host), port);
@@ -225,16 +148,7 @@ public class BoostlineNetPlugin extends Plugin {
 
         executor.execute(() -> {
             try {
-                java.net.DatagramSocket socket;
-                InetAddress bindAddr = resolveEthernetBindAddr();
-                if (bindAddr != null) {
-                    // Bind to the Ethernet interface so broadcasts go out on the correct network.
-                    socket = new java.net.DatagramSocket(port, bindAddr);
-                    android.util.Log.d("BoostlineNet", "UDP bound to Ethernet interface: " + bindAddr.getHostAddress());
-                } else {
-                    // Fallback: bind to all interfaces.
-                    socket = new java.net.DatagramSocket(port);
-                }
+                java.net.DatagramSocket socket = new java.net.DatagramSocket(port);
                 socket.setBroadcast(true);
                 socket.setSoTimeout(0); // Non-blocking, we poll
 
@@ -296,52 +210,71 @@ public class BoostlineNetPlugin extends Plugin {
         call.resolve();
     }
 
+    /** Interface names considered part of the vehicle network (WiFi, wired, USB Ethernet, loopback). */
+    private static final String INTERFACE_NAME_PATTERN = "^(wlan|swlan|en|eth|usb|lo)\\w*$";
+
     @PluginMethod
     public void interfaces(PluginCall call) {
         List<JSObject> list = new ArrayList<>();
+        int seen = 0;
+        int total = 0;
 
         try {
             Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
-            int totalIfaces = 0;
-            int matchedIfaces = 0;
-            int ipv4Entries = 0;
-            if (interfaces != null) {
-                for (NetworkInterface iface : Collections.list(interfaces)) {
-                    totalIfaces++;
-                    // Only IPv4 interfaces with names matching en*, eth*, usb* or lo*
-                    String name = iface.getName();
-                    boolean matchesPrefix = name.matches("^(en|eth|usb|lo)\\w*");
-                    if (!matchesPrefix) {
-                        android.util.Log.d("BoostlineNet", "interfaces: skipping " + name + " (prefix mismatch)");
-                        continue;
-                    }
-                    matchedIfaces++;
-
+            List<NetworkInterface> all = interfaces != null ? Collections.list(interfaces) : Collections.emptyList();
+            total = all.size();
+            for (NetworkInterface iface : all) {
+                // Only IPv4 interfaces: WiFi (wlan0/swlan0/en0...), wired (eth0, usb0) or loopback.
+                // Cellular (rmnet*, pdp_ip*, ccmni*) and VPN (utun*, tun*, tap*) are excluded.
+                String name = iface.getName();
+                if (!name.matches(INTERFACE_NAME_PATTERN)) {
+                    continue;
+                }
+                seen++;
+                try {
                     for (java.net.InterfaceAddress addrInfo : iface.getInterfaceAddresses()) {
                         java.net.InetAddress addr = addrInfo.getAddress();
                         if (addr instanceof java.net.Inet4Address) {
-                            ipv4Entries++;
-                            JSObject entry = new JSObject();
-                            entry.put("name", name);
-                            entry.put("address", addr.getHostAddress());
+                            list.add(interfaceEntry(name, addr.getHostAddress(),
+                                    addrInfo.getNetworkPrefixLength(), iface.isLoopback()));
+                        }
+                    }
+                } catch (Exception e) {
+                    android.util.Log.w("BoostlineNet", "interfaces: cannot read addresses of " + name + ": " + e.getMessage());
+                }
+            }
+        } catch (Exception e) {
+            // Log but don't fail
+            android.util.Log.w("BoostlineNet", "Error enumerating network interfaces: " + e.getMessage());
+        }
 
-                            // Calculate netmask from CIDR prefix
-                            int prefix = addrInfo.getNetworkPrefixLength();
-                            long mask = -1L << (32 - prefix);
-                            String netmask = formatNetmask(mask);
-                            entry.put("netmask", netmask);
-
-                            entry.put("internal", iface.isLoopback());
-
-                            list.add(entry);
+        // Fallback: some devices only report the active network through ConnectivityManager.
+        if (list.isEmpty()) {
+            try {
+                android.net.ConnectivityManager cm =
+                        (android.net.ConnectivityManager) getContext().getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    for (android.net.Network network : cm.getAllNetworks()) {
+                        android.net.LinkProperties props = cm.getLinkProperties(network);
+                        if (props == null) continue;
+                        String ifaceName = props.getInterfaceName();
+                        if (ifaceName == null || !ifaceName.matches(INTERFACE_NAME_PATTERN)) continue;
+                        for (android.net.LinkAddress linkAddr : props.getLinkAddresses()) {
+                            java.net.InetAddress addr = linkAddr.getAddress();
+                            if (addr instanceof java.net.Inet4Address) {
+                                list.add(interfaceEntry(ifaceName, addr.getHostAddress(),
+                                        linkAddr.getPrefixLength(), false));
+                            }
                         }
                     }
                 }
+            } catch (Exception e) {
+                android.util.Log.w("BoostlineNet", "ConnectivityManager fallback failed: " + e.getMessage());
             }
-            android.util.Log.d("BoostlineNet", "interfaces: total=" + totalIfaces + " matched=" + matchedIfaces + " ipv4=" + ipv4Entries);
-        } catch (Exception e) {
-            android.util.Log.e("BoostlineNet", "Error enumerating network interfaces", e);
         }
+
+        android.util.Log.i("BoostlineNet", "interfaces(): " + total + " total, " + seen
+                + " name-matched, " + list.size() + " IPv4 entries");
 
         try {
             call.resolve(new JSObject().put("interfaces", list));
@@ -350,11 +283,35 @@ public class BoostlineNetPlugin extends Plugin {
         }
     }
 
+    /** Builds one interface entry; prefix is the CIDR prefix length of the address. */
+    private JSObject interfaceEntry(String name, String address, int prefix, boolean internal) {
+        JSObject entry = new JSObject();
+        entry.put("name", name);
+        entry.put("address", address);
+        // Calculate netmask from CIDR prefix
+        long mask = -1L << (32 - prefix);
+        entry.put("netmask", formatNetmask(mask));
+        entry.put("internal", internal);
+        return entry;
+    }
+
     @PluginMethod
     public void launchOptions(PluginCall call) {
-        // Android doesn't have SIMDL environment variables like iOS
-        // Manual gateway entry is used instead
-        call.resolve(new JSObject());
+        // Debug builds: allow headless tests via launch intent extras (e.g. adb shell am start
+        // -n app.boostline.logger/.MainActivity --es boostline_autoconnect enet).
+        JSObject opts = new JSObject();
+        try {
+            android.content.Intent intent = getActivity().getIntent();
+            if (intent != null) {
+                String autoconnect = intent.getStringExtra("boostline_autoconnect");
+                if (autoconnect != null) opts.put("autoconnect", autoconnect);
+                String captureSeconds = intent.getStringExtra("boostline_capture_seconds");
+                if (captureSeconds != null) opts.put("captureSeconds", captureSeconds);
+            }
+        } catch (Exception e) {
+            android.util.Log.w("BoostlineNet", "launchOptions: " + e.getMessage());
+        }
+        call.resolve(opts);
     }
 
     @PluginMethod

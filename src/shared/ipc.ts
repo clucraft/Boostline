@@ -68,11 +68,6 @@ export interface BmwDataProgress {
 }
 
 /** API exposed to the renderer as `window.boostline` by the preload script. */
-export interface MobileLogEntry {
-  time: string
-  msg: string
-}
-
 export interface BoostlineApi {
   /** process.platform of the app ('win32', 'darwin', ...). */
   readonly platform: string
@@ -129,9 +124,6 @@ export interface BoostlineApi {
 
   windowControl(action: 'minimize' | 'maximize' | 'close'): void
   onMaximized(cb: (maximized: boolean) => void): () => void
-
-  /** Returns the in-app diagnostic log buffer (mobile only). */
-  getMobileLogs(): Promise<MobileLogEntry[]>
 }
 
 export const IPC = {
@@ -175,6 +167,5 @@ export const IPC = {
   showInFolder: 'shell:show',
   openDataDir: 'shell:data-dir',
   chooseDataDir: 'shell:choose-data-dir',
-  windowControl: 'win:control',
-  getMobileLogs: 'mobile:logs'
+  windowControl: 'win:control'
 } as const

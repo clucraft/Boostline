@@ -42,9 +42,17 @@ class NativeTcpSocket implements TcpSocket {
       },
       (err: Error & { code?: string }) => {
         console.error('[native-tcp] tcpConnect ERROR:', err.message, 'code:', err.code)
+        rememberConnectFailure(host, err.code ?? err.message)
         this.fail(err.message, err.code)
       }
     )
+    // Safety net: a bridge that never answers (or a connect that hangs past the timeout)
+    // must still fail the probe instead of leaving it waiting.
+    setTimeout(() => {
+      if (this.closed || this.id) return
+      console.error(`[native-tcp] tcpConnect to ${host}:${port} never answered; failing`)
+      this.fail(`TCP connect to ${host}:${port} did not answer (no reply from the network)`)
+    }, CONNECT_TIMEOUT_MS + 2500)
   }
 
   on(event: string, fn: Listener): this {
@@ -123,34 +131,28 @@ class NativeTcpSocket implements TcpSocket {
   }
 }
 
-const MAX_LOG_ENTRIES = 200
-
-/** Simple in-memory log buffer so the user can check diagnostics on-device. */
-export const appLogs: { time: string; msg: string }[] = []
-
-function appendLog(msg: string): void {
-  appLogs.push({ time: new Date().toLocaleTimeString(), msg })
-  if (appLogs.length > MAX_LOG_ENTRIES) appLogs.shift()
-}
-
-const origConsoleLog = typeof console.log !== 'undefined' ? console.log : null
-console.log = (...args: unknown[]): void => {
-  origConsoleLog?.apply(console, args)
-  appendLog(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
-}
-const origConsoleError = typeof console.error !== 'undefined' ? console.error : null
-console.error = (...args: unknown[]): void => {
-  origConsoleError?.apply(console, args)
-  appendLog('ERROR: ' + args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
-}
-const origConsoleWarn = typeof console.warn !== 'undefined' ? console.warn : null
-console.warn = (...args: unknown[]): void => {
-  origConsoleWarn?.apply(console, args)
-  appendLog('WARN: ' + args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
-}
-
 const sockets = new Map<string, NativeTcpSocket>()
 let listening = false
+
+/**
+ * TCP connect failure reasons from the native side (host -> recent error codes), for the
+ * diagnostics report. On Android the Capacitor bridge can leave a probe waiting forever
+ * when a connect neither succeeds nor reports an error.
+ */
+const connectFailures = new Map<string, { code: string; at: number }>()
+
+/** Recent native TCP connect failure for a host, if any (within the last minute). */
+export function lastConnectFailure(host: string): { code: string; at: number } | undefined {
+  return connectFailures.get(host)
+}
+
+function rememberConnectFailure(host: string, code: string): void {
+  connectFailures.set(host, { code, at: Date.now() })
+  if (connectFailures.size > 512) {
+    const oldest = [...connectFailures.entries()].sort((a, b) => a[1].at - b[1].at)[0]
+    if (oldest) connectFailures.delete(oldest[0])
+  }
+}
 
 // --------------------------------------------------------------------- UDP
 
@@ -260,20 +262,41 @@ function supportsUdp(): boolean {
 
 let interfaces: Record<string, NetworkInterfaceInfo[]> = {}
 
-/** Reads the device's network interfaces (call before connecting; the runtime API is synchronous). */
+/**
+ * Reads the device's network interfaces (call before connecting; the runtime API is synchronous).
+ * Android only reports a usable IPv4 address once the interface is up, so the result is cached
+ * and kept until the next refresh (see install.ts / api.ts).
+ */
 export async function refreshInterfaces(): Promise<void> {
-  console.log('[mobile-runtime] refreshInterfaces: starting')
   try {
-    const { interfaces: list } = await BoostlineNet.interfaces()
-    console.log('[mobile-runtime] refreshInterfaces: native returned', list.length, 'raw entries')
+    const raw = await BoostlineNet.interfaces()
+    // The Android bridge can deliver the `interfaces` array as a JSON-encoded
+    // string instead of a real array; normalise before filtering.
+    let list = raw?.interfaces
+    if (typeof list === 'string') {
+      try {
+        list = JSON.parse(list)
+      } catch {
+        list = []
+      }
+    }
+    if (!Array.isArray(list)) list = []
     const next: Record<string, NetworkInterfaceInfo[]> = {}
-    // WiFi and wired (en*, eth*, usb* or lo*) only: not cellular (pdp_ip*), VPN (utun*) or peer-to-peer links.
-    for (const i of list.filter((x) => /^(en|eth|usb|lo)\w*/.test(x.name))) {
+    // WiFi and wired only: not cellular (rmnet*, pdp_ip*, ccmni*), VPN (utun*, tun*) or peer-to-peer links.
+    // Android WiFi is wlan0/swlan0; Android predictable names (enx..., eth0, usb0, ...) need \w*, not a single digit.
+    for (const i of list.filter((x) => /^(wlan|swlan|en|eth|usb|lo)\w*/.test(x.name))) {
       next[i.name] = [...(next[i.name] ?? []), { address: i.address, netmask: i.netmask, family: 'IPv4', internal: i.internal }]
       console.log('[mobile-runtime] refreshInterfaces:', i.name, i.address, i.netmask)
     }
     console.log('[mobile-runtime] refreshInterfaces: filtered to', Object.keys(next).length, 'interfaces')
-    interfaces = next
+    // Keep the previous snapshot when the fresh one is empty: interfaces come up late (the
+    // ENET-over-USB adapter needs seconds after plug-in), and discovery must not lose the
+    // addresses of an earlier, successful read.
+    if (Object.keys(next).length || Object.keys(interfaces).length === 0) {
+      interfaces = next
+    } else {
+      console.warn('[mobile-runtime] refreshInterfaces: native returned no usable interface; keeping previous snapshot')
+    }
   } catch (err) {
     console.error('[mobile-runtime] refreshInterfaces ERROR:', err)
     throw err

@@ -9,10 +9,9 @@ import { runProbe } from '@core/vehicle/probe'
 import { readBmwDataPack, type SqlReader } from '@core/bmwdata/importDb'
 import { summarizeBmwData } from '@core/bmwdata/summary'
 import type { BmwDataPack } from '@core/bmwdata/types'
-import { refreshInterfaces, appLogs } from './runtime'
+import { lastConnectFailure, refreshInterfaces } from './runtime'
 import { BoostlineData } from './plugins'
 import { clearBmwData, dataPath, loadBmwData, loadPresets, loadSettings, saveBmwData, savePresets, saveSettings } from './storage'
-import type { MobileLogEntry } from '@shared/ipc'
 
 declare const __APP_VERSION__: string
 
@@ -136,11 +135,7 @@ export function createMobileApi(): BoostlineApi {
     connect: async (opts: ConnectOptions) => {
       console.log('[mobile-api] connect called with kind:', opts.kind, 'host:', opts.host)
       try {
-        try {
-          await refreshInterfaces()
-        } catch (refreshErr: unknown) {
-          console.error('[mobile-api] refreshInterfaces failed:', refreshErr instanceof Error ? refreshErr.message : refreshErr)
-        }
+        await refreshInterfaces().catch(() => undefined)
         console.log('[mobile-api] interfaces refreshed, calling session.connect')
         const result = await session.connect(opts)
         console.log('[mobile-api] session.connect returned:', result)
@@ -159,10 +154,24 @@ export function createMobileApi(): BoostlineApi {
     startRecording: () => session.startRecording(),
     stopRecording: () => session.stopRecording(),
     runProbe: async (opts: ConnectOptions) => {
-      await refreshInterfaces().catch(() => undefined)
+      try {
+        await refreshInterfaces()
+      } catch (err) {
+        // Keep going: the probe itself reports the (empty) interface list, which is the point.
+        console.error('[mobile-api] refreshInterfaces failed, probing anyway:', err)
+      }
       const stamp = new Date().toISOString().replace(/[:.]/g, '-')
       const capturePath = `${await dataPath('Diagnostics')}/probe_${opts.kind}_${stamp}.txt`
-      const report = await runProbe({ kind: opts.kind, host: opts.host, capturePath, log: (m: string) => console.log(`[probe] ${m}`) })
+      const report = await runProbe({
+        kind: opts.kind,
+        host: opts.host,
+        capturePath,
+        log: (m: string) => console.log(`[probe] ${m}`),
+        failureNote: (host) => {
+          const f = lastConnectFailure(host)
+          return f ? `native connect: ${f.code}` : undefined
+        }
+      })
       await Filesystem.writeFile({
         path: capturePath.replace(/\.txt$/, '.json'),
         data: JSON.stringify(report, null, 2),
@@ -292,9 +301,6 @@ export function createMobileApi(): BoostlineApi {
     openDataDir: async () => undefined,
     chooseDataDir: async () => null,
     windowControl: () => undefined,
-    onMaximized: () => () => undefined,
-
-    // In-app diagnostic logs so the user can check on-device while connected to the car.
-    getMobileLogs: async (): Promise<MobileLogEntry[]> => clone(appLogs),
+    onMaximized: () => () => undefined
   }
 }

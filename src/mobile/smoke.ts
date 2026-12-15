@@ -15,7 +15,7 @@ const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms)
  */
 export async function runLaunchTest(api: BoostlineApi): Promise<void> {
   if (!Capacitor.isNativePlatform()) return
-  const opts = await BoostlineNet.launchOptions().catch(() => ({}) as { autoconnect?: string; captureSeconds?: string; importBmw?: string })
+  const opts = await BoostlineNet.launchOptions().catch(() => ({})) as { autoconnect?: string; captureSeconds?: string; importBmw?: string }
   if (!opts.autoconnect) return
   const result: Record<string, unknown> = { started: new Date().toISOString(), autoconnect: opts.autoconnect }
   try {

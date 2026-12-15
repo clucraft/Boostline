@@ -90,12 +90,25 @@ export function listIpv4Interfaces(
 
 const unique = (items: string[]): string[] => [...new Set(items)]
 
-/** 255.255.255.255 plus the directed broadcast of every external IPv4 interface. */
+/**
+ * 255.255.255.255 plus the directed broadcast of every external IPv4 interface, and - for
+ * the local /24 of each interface that is not a /24 - the broadcast of that /24 as well.
+ * Gateways that only answer on their own subnet are missed by the interface broadcasts
+ * alone (e.g. a phone on WiFi 192.168.1.x with the gateway on a different network); the
+ * extra /24 broadcast reaches adapters on the local network even when they do not forward.
+ */
 export function broadcastTargets(interfaces: Ipv4Interface[] = listIpv4Interfaces()): string[] {
-  return unique([
-    '255.255.255.255',
-    ...interfaces.filter((i) => !i.internal && i.broadcast !== i.address).map((i) => i.broadcast)
-  ])
+  const targets: string[] = ['255.255.255.255']
+  for (const i of interfaces) {
+    if (i.internal || i.broadcast === i.address) continue
+    targets.push(i.broadcast)
+    const address = ipToInt(i.address)
+    const mask = ipToInt(i.netmask)
+    if (mask === 0xffffffff || mask === 0xfffffffe || mask === 0xffffff00) continue
+    const localBroadcast = intToIp((((address & 0xffffff00) >>> 0) | 0xff) >>> 0)
+    if (!targets.includes(localBroadcast)) targets.push(localBroadcast)
+  }
+  return unique(targets)
 }
 
 /**
@@ -115,11 +128,30 @@ export function candidateHosts(interfaces: Ipv4Interface[] = listIpv4Interfaces(
 }
 
 /**
+ * Link-local (APIPA) addresses worth probing: an ENET adapter that gets no DHCP address
+ * self-assigns 169.254.x.x, and the car's gateway answers on the same /24. We try the .1 and
+ * .254 of each /24 this device has an APIPA address on, plus typical ENET bridge defaults.
+ */
+export function linkLocalCandidates(interfaces: Ipv4Interface[] = listIpv4Interfaces()): string[] {
+  const out: string[] = []
+  for (const i of interfaces) {
+    if (!i.linkLocal) continue
+    const base = ipToInt(i.address) & 0xffff_ff00
+    out.push(intToIp(base + 1), intToIp(base + 254))
+  }
+  for (const host of ['169.254.67.1', '169.254.105.1', '169.254.123.1', '169.254.200.1', '169.254.250.1']) out.push(host)
+  return unique(out)
+}
+
+/**
  * Every host address of the local networks (WiFi / Ethernet; not link-local), for a TCP scan
  * when neither discovery nor the likely addresses find the adapter. Larger networks are
  * scanned only in the /24 around this device's own address.
  */
-export function subnetHosts(interfaces: Ipv4Interface[] = listIpv4Interfaces()): string[] {
+export function subnetHosts(
+  interfaces: Ipv4Interface[] = listIpv4Interfaces(),
+  opts: { includeOwn?: boolean } = {}
+): string[] {
   const out: string[] = []
   for (const i of interfaces) {
     if (i.internal || i.linkLocal) continue
@@ -131,7 +163,7 @@ export function subnetHosts(interfaces: Ipv4Interface[] = listIpv4Interfaces()):
     const size = (~mask >>> 0) + 1
     for (let k = 1; k < size - 1; k++) {
       const host = (network + k) >>> 0
-      if (host !== address) out.push(intToIp(host))
+      if (host !== address || opts.includeOwn) out.push(intToIp(host))
     }
   }
   return unique(out)
@@ -168,10 +200,43 @@ export interface DiscoveryOptions {
   timeoutMs?: number
   /** Destination addresses (default: broadcastTargets()). Loopback-only lists bind to 127.0.0.1. */
   targets?: string[]
+  /**
+   * When the broadcast finds nothing, also send the request to every host of the local
+   * networks (subnetHosts()): routers often drop broadcasts, but a direct unicast to the
+   * gateway's address on the same segment still gets an answer.
+   */
+  scanSubnet?: boolean
+  /** Interface list for the unicast fallback (defaults to the device's interfaces). */
+  interfaces?: Ipv4Interface[]
   signal?: AbortSignal
   /** Every datagram sent / received, with "ip:port" of the peer. */
   onTraffic?: (direction: TrafficDirection, bytes: Buffer, peer: string) => void
   log?: (message: string) => void
+}
+
+/** How long each unicast batch of the subnet fallback listens for replies. */
+const SUBNET_ROUND_TIMEOUT_MS = 250
+
+/** One broadcast round: sends the request to every target and collects replies. */
+function discoveryRound(
+  socket: UdpSocket,
+  targets: readonly string[],
+  port: number,
+  timeoutMs: number,
+  found: Map<string, DiscoveredGateway>,
+  onTraffic?: (direction: TrafficDirection, bytes: Buffer, peer: string) => void,
+  log?: (message: string) => void
+): Promise<void> {
+  return new Promise((resolve) => {
+    const request = encodeDiscoveryRequest()
+    for (const target of targets) {
+      onTraffic?.('tx', request, `${target}:${port}`)
+      socket.send(request, port, target, (err) => {
+        if (err) log?.(`Discovery request to ${target}:${port} failed: ${err.message}`)
+      })
+    }
+    setTimeout(resolve, timeoutMs)
+  })
 }
 
 /** Broadcasts an HSFZ identification request and collects replies, one per gateway host. */
@@ -206,12 +271,10 @@ export function discoverGateways(opts: DiscoveryOptions = {}): Promise<Discovere
       return
     }
     const found = new Map<string, DiscoveredGateway>()
-    let timer: ReturnType<typeof setTimeout> | undefined
     let settled = false
     const finish = (err?: Error): void => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
       socket.close()
       if (err) reject(err)
@@ -229,16 +292,26 @@ export function discoverGateways(opts: DiscoveryOptions = {}): Promise<Discovere
       if (!known || (!known.vin && gw.vin)) found.set(gw.host, gw)
       log(`Gateway at ${gw.host}: ${gw.ident}`)
     })
-    socket.bind({ port: 0, address: loopbackOnly ? '127.0.0.1' : undefined }, () => {
+    socket.bind({ port: 0, address: loopbackOnly ? '127.0.0.1' : undefined }, async () => {
       if (!loopbackOnly) socket.setBroadcast(true)
-      const request = encodeDiscoveryRequest()
-      for (const target of targets) {
-        opts.onTraffic?.('tx', request, `${target}:${port}`)
-        socket.send(request, port, target, (err) => {
-          if (err) log(`Discovery request to ${target}:${port} failed: ${err.message}`)
-        })
+      await discoveryRound(socket, targets, port, timeoutMs, found, opts.onTraffic, log)
+      if (settled || signal?.aborted) return
+      // Routers and access points often drop broadcasts, so the car's gateway may never see
+      // the request. Fall back to unicast: the request sent directly to every address of the
+      // local networks (including the device's own, on which a gateway may listen) reaches a
+      // gateway on the same segment even without broadcast support.
+      if (opts.scanSubnet && found.size === 0) {
+        const hosts = subnetHosts(opts.interfaces, { includeOwn: true }).filter((h) => !targets.includes(h))
+        if (hosts.length) {
+          log(`No discovery reply; sending to ${hosts.length} addresses of the local network`)
+          const chunk = 64
+          for (let i = 0; i < hosts.length; i += chunk) {
+            if (settled || signal?.aborted) return
+            await discoveryRound(socket, hosts.slice(i, i + chunk), port, SUBNET_ROUND_TIMEOUT_MS, found, opts.onTraffic, log)
+          }
+        }
       }
-      timer = setTimeout(() => finish(), timeoutMs)
+      finish()
     })
   })
 }

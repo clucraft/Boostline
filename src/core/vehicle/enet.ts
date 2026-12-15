@@ -3,8 +3,8 @@
  * bridges HSFZ such as MHD / bootmod3; the WiFi bridging is an assumption, see probe.ts).
  *
  * connect():
- *   1. Gateway host: explicit host, else UDP discovery (~1.5 s), else (WiFi kinds only) a
- *      TCP probe of likely adapter IPs on port 6801.
+ *   1. Gateway host: explicit host, else UDP discovery (~1.5 s), else a TCP probe of likely
+ *      adapter IPs on port 6801 (plus the local /24 when scanSubnet is set or for ENET).
  *   2. VIN from the DME (0x12, DID F190), falling back to the gateway (0x10). A DME that
  *      does not answer at all fails the connect with an "ignition on?" hint.
  *   3. Diagnostic (SGBD) index from the DME (DID F150, BMW job IDENT / ID_SGBD_INDEX;
@@ -53,7 +53,7 @@ import type { AdapterKind, ChannelDef } from '@shared/types'
 import type { DmeChannelSet, DmeDataResolver } from '../bmwdata/types'
 import type { SampleFrame, StreamHandle, VehicleAdapter, VehicleInfo } from './adapter'
 import { decodeChannelSource, loadDefinitionFiles, selectDefinitionSets, type DefinitionSet } from './definitions'
-import { candidateHosts, discoverGateways, scanTcp, subnetHosts } from './discovery'
+import { candidateHosts, discoverGateways, linkLocalCandidates, scanTcp, subnetHosts } from './discovery'
 import {
   ECU_ADDRESS,
   HSFZ_DIAG_PORT,
@@ -89,8 +89,9 @@ export interface EnetAdapterOptions {
    */
   dmeData?: DmeDataResolver
   /**
-   * WiFi kinds: when discovery and the likely addresses find nothing, scan every address of
-   * the local network on the HSFZ port (the iOS app: iOS doesn't allow the UDP broadcast).
+   * When set (default for the ENET kind), discovery and the port scan also cover every
+   * address of the local networks: broadcasts are dropped by many routers / access points,
+   * and the iOS app has no UDP broadcast at all.
    */
   scanSubnet?: boolean
   /** Timeout of the first identification requests (VIN), default 1500 ms. */
@@ -516,6 +517,9 @@ export class EnetAdapter implements VehicleAdapter {
         port: this.opts.discoveryPort,
         targets: this.opts.discoveryTargets,
         timeoutMs: DISCOVERY_TIMEOUT_MS,
+        // Broadcasts are dropped by many routers / access points; fall back to unicast over
+        // the local networks (same as the TCP scan below).
+        scanSubnet: this.opts.scanSubnet ?? this.kind === 'enet',
         signal,
         log: (m) => this.log(m)
       })
@@ -528,11 +532,9 @@ export class EnetAdapter implements VehicleAdapter {
       if (signal?.aborted) throw err
       this.log(`UDP discovery failed: ${describe(err)}`)
     }
-    if (this.kind === 'enet') {
-      throw new Error(
-        'No BMW gateway answered UDP discovery. Check the ENET cable and the ignition, and that the Ethernet adapter has a 169.254.x.x address, or enter the gateway IP manually.'
-      )
-    }
+    // ENET can also run through an Ethernet switch on a normal network (the car then sits
+    // in a subnet of its own that UDP discovery does not reach), so all kinds fall back to
+    // the TCP probes instead of failing right away.
     const hosts = candidateHosts()
     this.log(`No discovery reply; probing ${hosts.join(', ')} on TCP ${port}`)
     const results = await scanTcp(
@@ -542,7 +544,20 @@ export class EnetAdapter implements VehicleAdapter {
     signal?.throwIfAborted()
     const open = results.find((r) => r.open)
     if (open) return open.host
-    if (this.opts.scanSubnet) {
+    // ENET: an adapter that got no DHCP address self-assigns 169.254.x.x; the car's gateway
+    // answers on the same link-local segment, so try those addresses next.
+    if (this.kind === 'enet') {
+      const api = linkLocalCandidates().filter((h) => !hosts.includes(h))
+      if (api.length) {
+        this.log(`Probing ${api.length} link-local addresses on TCP ${port}`)
+        const found = (await scanTcp(api.map((host) => ({ host, port })), { timeoutMs: CANDIDATE_PROBE_TIMEOUT_MS, concurrency: 8, signal })).find(
+          (r) => r.open
+        )
+        signal?.throwIfAborted()
+        if (found) return found.host
+      }
+    }
+    if (this.opts.scanSubnet || this.kind === 'enet') {
       const others = subnetHosts().filter((h) => !hosts.includes(h))
       if (others.length) {
         this.log(`Scanning ${others.length} addresses of the local network on TCP ${port}`)
@@ -552,6 +567,11 @@ export class EnetAdapter implements VehicleAdapter {
         signal?.throwIfAborted()
         if (found) return found.host
       }
+    }
+    if (this.kind === 'enet') {
+      throw new Error(
+        `No BMW gateway answered UDP discovery and nothing listens on TCP ${port} on the likely addresses${this.opts.scanSubnet ? ' or elsewhere on the local network' : ''}. Check the ENET cable and the ignition, and that the Ethernet adapter has a 169.254.x.x address, or enter the gateway IP manually.`
+      )
     }
     throw new Error(
       `No HSFZ gateway found (no discovery reply, nothing listening on TCP ${port} at ${hosts.join(', ')}${this.opts.scanSubnet ? ' or elsewhere on the network' : ''}). Join the ${KIND_LABEL[this.kind]} adapter's WiFi network on this device or enter its IP address.`

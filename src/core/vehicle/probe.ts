@@ -23,8 +23,10 @@ import {
   broadcastTargets,
   candidateHosts,
   discoverGateways,
+  linkLocalCandidates,
   listIpv4Interfaces,
-  scanTcp,
+  probeTcpPort,
+  subnetHosts,
   type DiscoveredGateway,
   type Ipv4Interface,
   type TcpProbeResult
@@ -53,8 +55,48 @@ export interface ProbeOptions {
   ports?: readonly number[]
   /** HSFZ diagnostic port (default 6801). */
   hsfzPort?: number
-  discovery?: { port?: number; targets?: string[]; timeoutMs?: number }
+  discovery?: { port?: number; targets?: string[]; timeoutMs?: number; scanSubnet?: boolean }
   signal?: AbortSignal
+  /** Runtime-specific failure detail for a host that did not answer (e.g. the mobile native error). */
+  failureNote?: (host: string) => string | undefined
+}
+
+/** The adapter kinds that also scan the local /24 while connecting (see EnetAdapter.findGateway). */
+function kindScansSubnet(kind: AdapterKind): boolean {
+  return kind === 'enet'
+}
+
+
+
+/** TCP-probes host/port pairs with bounded parallelism and records every failure reason. */
+async function scanPorts(
+  hosts: readonly string[],
+  ports: readonly number[],
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  capture: Capture,
+  log: (message: string) => void,
+  /** Runtime-specific detail (e.g. the native connect error) for a host that did not answer. */
+  failureNote?: (host: string) => string | undefined
+): Promise<TcpProbeResult[]> {
+  const targets = hosts.flatMap((host) => ports.map((port) => ({ host, port })))
+  capture.note(`scanning ${hosts.join(', ')} on ports ${ports.join(', ')}`)
+  const results: TcpProbeResult[] = new Array<TcpProbeResult>(targets.length)
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (next < targets.length) {
+      const index = next++
+      const { host, port } = targets[index]
+      results[index] = await probeTcpPort(host, port, timeoutMs, signal)
+      if (!results[index].open) {
+        const detail = failureNote?.(host)
+        capture.note(`${host}:${port} no answer: ${detail ?? results[index].error ?? 'timeout'}`)
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(SCAN_CONCURRENCY, targets.length)) }, worker))
+  log(`Scanned ${targets.length} host/port pairs; open: ${results.filter((r) => r.open).length || 'none'}`)
+  return results
 }
 
 export interface ProbeHsfzResult {
@@ -209,7 +251,7 @@ function hint(kind: AdapterKind): string {
     case 'bm3-wifi':
       return "connect this PC to the bootmod3 adapter's WiFi (BM3-NET...) with the ignition on"
     default:
-      return 'check the ENET cable, the ignition, and that the Ethernet adapter has a 169.254.x.x address'
+      return 'check the ENET cable, the ignition, and that the phone has an IP on the same subnet as the car (the probe scanned the local networks)'
   }
 }
 
@@ -254,6 +296,7 @@ export async function runProbe(opts: ProbeOptions): Promise<ProbeReport> {
 
   const discoveryPort = opts.discovery?.port ?? HSFZ_IDENT_PORT
   const discoveryTargets = opts.discovery?.targets ?? broadcastTargets(interfaces)
+  const discoveryScanSubnet = opts.discovery?.scanSubnet ?? kindScansSubnet(opts.kind)
   let replies: DiscoveredGateway[] = []
   let discoveryError: string | undefined
   try {
@@ -261,6 +304,7 @@ export async function runProbe(opts: ProbeOptions): Promise<ProbeReport> {
       port: discoveryPort,
       targets: discoveryTargets,
       timeoutMs: opts.discovery?.timeoutMs,
+      scanSubnet: discoveryScanSubnet,
       signal: opts.signal,
       onTraffic: (direction, bytes, peer) => capture.record(`UDP ${peer}`, direction, bytes),
       log
@@ -270,15 +314,36 @@ export async function runProbe(opts: ProbeOptions): Promise<ProbeReport> {
     capture.note(`discovery failed: ${discoveryError}`)
   }
   log(`Discovery: ${replies.length} repl${replies.length === 1 ? 'y' : 'ies'}${discoveryError ? ` (${discoveryError})` : ''}`)
+  if (discoveryTargets.length === 0) capture.note('no discovery targets: no usable network interface (WiFi/Ethernet) with an IPv4 address')
 
   const candidates = [
     ...new Set([...(opts.host ? [opts.host] : []), ...replies.map((r) => r.host), ...(opts.host ? [] : candidateHosts(interfaces))])
   ]
-  capture.note(`scanning ${candidates.join(', ')} on ports ${ports.join(', ')}`)
-  const portScan = await scanTcp(
-    candidates.flatMap((host) => ports.map((port) => ({ host, port }))),
-    { timeoutMs: SCAN_TIMEOUT_MS, concurrency: SCAN_CONCURRENCY, signal: opts.signal }
-  )
+  // Like connect(), the local /24 is scanned as a second step when no discovery reply and no
+  // likely address answers; the probe records why each host did not answer.
+  const scanSubnet = opts.discovery?.scanSubnet ?? kindScansSubnet(opts.kind)
+  const portScan = await scanPorts(candidates, ports, SCAN_TIMEOUT_MS, opts.signal, capture, log, opts.failureNote)
+  if (scanSubnet) {
+    const rest = subnetHosts(interfaces).filter((h) => !candidates.includes(h))
+    if (rest.length) {
+      log(`No answer yet; scanning ${rest.length} addresses of the local network on ports ${ports.join(', ')}`)
+      portScan.push(...(await scanPorts(rest, ports, SCAN_TIMEOUT_MS, opts.signal, capture, log, opts.failureNote)))
+    }
+  }
+  // ENET: also try the link-local addresses (the car's gateway answers there when the
+  // Ethernet adapter got an APIPA address instead of a DHCP one).
+  if (opts.kind === 'enet') {
+    const api = linkLocalCandidates(interfaces).filter((h) => !candidates.includes(h) && !portScan.some((r) => r.host === h && r.open))
+    if (api.length) {
+      log(`Trying ${api.length} link-local addresses on TCP ${hsfzPort}`)
+      const ll = await scanPorts(api, [hsfzPort], SCAN_TIMEOUT_MS, opts.signal, capture, log, opts.failureNote)
+      portScan.push(...ll)
+      for (const host of api) {
+        if (ll.some((r) => r.host === host && r.open) && !candidates.includes(host)) candidates.push(host)
+      }
+    }
+  }
+
   for (const r of portScan.filter((r) => r.open)) capture.note(`open: ${r.host}:${r.port} (${r.ms} ms)`)
   log(`Open ports: ${portScan.filter((r) => r.open).map((r) => `${r.host}:${r.port}`).join(', ') || 'none'}`)
 

@@ -1,11 +1,13 @@
 import net from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  broadcastTargets,
   candidateHosts,
   subnetHosts,
   directedBroadcast,
   discoverGateways,
   encodeDiscoveryRequest,
+  linkLocalCandidates,
   listIpv4Interfaces,
   parseDiscoveryResponse
 } from '../src/core/vehicle/discovery'
@@ -243,6 +245,43 @@ describe('discovery', () => {
     expect(directedBroadcast('192.168.4.23', '255.255.255.0')).toBe('192.168.4.255')
   })
 
+  it('adds the local /24 broadcast for interfaces on larger networks', () => {
+    const ifaces = listIpv4Interfaces({
+      wifi: [{ address: '10.159.20.43', netmask: '255.255.0.0', family: 'IPv4', mac: '00:00:00:00:00:01', internal: false, cidr: '10.159.20.43/16' }],
+      enet: [{ address: '169.254.7.8', netmask: '255.255.0.0', family: 'IPv4', mac: '00:00:00:00:00:02', internal: false, cidr: '169.254.7.8/16' }],
+      lo: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' }]
+    })
+    const targets = broadcastTargets(ifaces)
+    expect(targets).toContain('255.255.255.255')
+    expect(targets).toContain('10.159.255.255') // directed broadcast of the /16
+    expect(targets).toContain('10.159.20.255') // broadcast of the local /24
+    expect(targets).toContain('169.254.255.255')
+    expect(targets).not.toContain('127.0.0.255') // loopback is skipped
+    expect(targets).toHaveLength(new Set(targets).size)
+  })
+
+  it('probes link-local addresses when the adapter self-assigned an APIPA address', () => {
+    const ifaces = listIpv4Interfaces({
+      wifi: [{ address: '192.168.4.23', netmask: '255.255.255.0', family: 'IPv4', mac: '00:00:00:00:00:01', internal: false, cidr: '192.168.4.23/24' }],
+      enet: [{ address: '169.254.7.8', netmask: '255.255.0.0', family: 'IPv4', mac: '00:00:00:00:00:02', internal: false, cidr: '169.254.7.8/16' }],
+      lo: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' }]
+    })
+    const api = linkLocalCandidates(ifaces)
+    expect(api).toContain('169.254.7.1') // same /24 as the adapter's own APIPA address
+    expect(api).toContain('169.254.7.254')
+    expect(api).toContain('169.254.67.1') // typical ENET bridge default
+    expect(api).not.toContain('192.168.4.1') // not a WiFi guess
+    expect(api).toHaveLength(new Set(api).size)
+    // Without any APIPA interface only the typical defaults remain.
+    expect(linkLocalCandidates(ifaces.filter((i) => !i.linkLocal))).toEqual([
+      '169.254.67.1',
+      '169.254.105.1',
+      '169.254.123.1',
+      '169.254.200.1',
+      '169.254.250.1'
+    ])
+  })
+
   it('guesses adapter hosts from the interfaces', () => {
     const ifaces = listIpv4Interfaces({
       wifi: [{ address: '192.168.4.23', netmask: '255.255.255.0', family: 'IPv4', mac: '00:00:00:00:00:01', internal: false, cidr: '192.168.4.23/24' }],
@@ -259,6 +298,30 @@ describe('discovery', () => {
     expect(scan).not.toContain('192.168.4.0')
     expect(scan.some((h) => h.startsWith('169.254.') || h.startsWith('127.'))).toBe(false)
   })
+
+  it('unicasts the local network when the broadcast gets no reply', async () => {
+    const gw = await FakeGateway.start({ udp: true })
+    // The broadcast target reaches nothing; the unicast fallback then covers the fake
+    // 127.0.0.0/24 interface, including the device's own address where the gateway listens.
+    const logs: string[] = []
+    const replies = await discoverGateways({
+      port: gw.udpPort,
+      targets: ['203.0.113.255'],
+      timeoutMs: 300,
+      scanSubnet: true,
+      interfaces: [{ name: 'test', address: '127.0.0.1', netmask: '255.255.255.0', internal: false, linkLocal: false, broadcast: '127.0.0.255' }],
+      log: (m) => logs.push(m)
+    })
+    expect(replies.map((r) => r.host)).toContain('127.0.0.1')
+    expect(replies[0].vin).toBe(FAKE_VIN)
+    expect(logs.some((m) => /sending to \d+ addresses/.test(m))).toBe(true)
+  }, 15_000)
+
+  it('skips the unicast fallback when a broadcast reply arrived', async () => {
+    const gw = await FakeGateway.start({ udp: true })
+    const replies = await discoverGateways({ port: gw.udpPort, targets: ['127.0.0.1'], timeoutMs: 300, scanSubnet: true })
+    expect(replies.map((r) => r.host)).toEqual(['127.0.0.1'])
+  }, 15_000)
 
   it('finds the fake gateway over UDP', async () => {
     const gw = await FakeGateway.start({ udp: true })
