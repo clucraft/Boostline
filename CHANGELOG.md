@@ -7,10 +7,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- **Android app.** The same screens and analysis as the desktop app, built with Capacitor 8 on the shared React UI and TypeScript core. It connects to the car over TCP/UDP through native plugins, including wired ENET adapters (USB Ethernet), imports the BMW DME data through a native SQLite plugin, and saves logs to the Files app. Gateway auto-detection covers UDP broadcast, unicast subnet scans and link-local (APIPA) addresses. See [docs/android-implementation.md](docs/android-implementation.md).
 - **iPhone Duo (iOS app):** built with Xcode 27.1, so the app fills the inner screen. Unfolded and held sideways, pages split into two halves at the fold: the Live tiles beside the live graphs, the Dyno and Drag results beside the setup and saved runs, and a slim log list beside the graphs on Analyze.
 
 ### Changed
 
+- Gateway discovery: broadcasts are often dropped by routers and access points, so a silent discovery now falls back to unicast over the local networks; ENET also probes link-local (APIPA) addresses before scanning the subnet. The same path serves the desktop and mobile apps.
 - iOS app: phones in landscape keep a compact side rail instead of the bottom tab bar, so the content gets the full height. Larger iPhones on their side show the results and the setup side by side, and wide phone screens show three tile columns instead of two.
 
 ## [0.6.0] - 2026-10-10
