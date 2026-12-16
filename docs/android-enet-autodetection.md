@@ -166,12 +166,12 @@ network segment.
 
 **Physical testing:** the Android app was tested on a phone physically
 connected to the BMW through a USB-C Ethernet adapter and an ENET/OBD cable.
-The app connects and the vehicle side was exercised on the hardware; the
-auto-detection result of that run is recorded in the probe report
-(`Documents/Diagnostics/`). Note that auto-detection failed on the original
-Windows desktop build as well (manual connection to `10.159.20.43` worked
-there), so the discovery problem is not Android-specific. One hypothesis for
-the user's environment: an aftermarket Android Auto installation on the head
+**Gateway auto-detection worked on the real hardware:** the phone found the
+gateway automatically — no manual IP entry was needed. For contrast, auto-
+detection failed on the original **Windows desktop build** in the same setup
+(manual connection to `10.159.20.43` worked there), so the Windows discovery
+problem is separate from the working Android path. One hypothesis for that
+Windows environment: an aftermarket Android Auto installation on the head
 unit may interfere with gateway discovery — possible, but unconfirmed.
 
 ## 6. Cleanup done before delivery
@@ -186,9 +186,9 @@ unit may interfere with gateway discovery — possible, but unconfirmed.
 
 ## 7. Suggested next steps
 
-- With the ENET cable attached, capture a probe report (Settings → probe) after
-  a physical run — the report records every target, reply and scan result, and
-  will show whether the gateway is found automatically or whether the head
-  unit's aftermarket Android Auto installation interferes.
-- If auto-detection proves unreliable in that environment, keep the manual IP
-  entry as the documented fallback (`10.159.20.43` in this setup).
+- With the ENET cable attached, a probe report (Settings → probe) records every
+  target, reply and scan result — useful as regression evidence and to check
+  whether the head unit's aftermarket Android Auto installation interferes
+  (unconfirmed hypothesis).
+- If auto-detection ever proves unreliable in another environment, keep the
+  manual IP entry as the documented fallback (`10.159.20.43` in this setup).

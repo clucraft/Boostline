@@ -226,9 +226,9 @@ rejections / empty results). Any iOS release needs the two native plugins ported
   - ENET probe: interface enumeration, broadcast + unicast discovery, full /24 TCP scan
     with per-host results, report written to `Documents/Diagnostics/probe_enet_*.json|.txt`.
   - **Physical vehicle testing:** the app was run on a phone physically connected to the
-    BMW through a USB-C Ethernet adapter and an ENET/OBD cable; the app connects and the
-    vehicle side was exercised on hardware. Auto-detection on that setup is not confirmed
-    end-to-end — see the caveat in §10.5.
+    BMW through a USB-C Ethernet adapter and an ENET/OBD cable; **gateway auto-detection
+    worked on the real hardware** — the phone found the gateway automatically, no manual
+    IP entry needed.
   - Unit tests: `test/enet.test.ts`, `test/hsfz.test.ts`, and the Java
     `InterfaceNameFilterTest` cover the regex/filter behavior.
 - Debug hooks used during development (headless probe via `--es boostline_probe`) were
@@ -243,14 +243,12 @@ rejections / empty results). Any iOS release needs the two native plugins ported
    (currently versionCode 1 / 1.0).
 4. **Asset sync is manual** (`cp dist-mobile → android/app/src/main/assets/public`);
    consider `npx cap sync android` in the build script to avoid drift.
-5. **ENET auto-detection not confirmed end-to-end on the vehicle** — the physical setup
-   (phone + USB-C Ethernet adapter + ENET/OBD cable to the BMW) was used for testing and the
-   app connects, but automatic gateway detection on that configuration is not confirmed.
-   Auto-detection also failed on the original Windows desktop build (manual connection to
-   `10.159.20.43` worked there), so this is not an Android-only problem; an aftermarket
-   Android Auto installation on the user's head unit is a possible but unconfirmed
-   interference factor. A probe report captured with the cable attached will show exactly
-   which discovery step fails.
+5. **Windows auto-detection still fails in this setup** — ENET auto-detection was verified
+   working on the physical Android setup (phone + USB-C Ethernet adapter + ENET/OBD cable to
+   the BMW), but the original Windows desktop build failed auto-detection there (manual
+   connection to `10.159.20.43` worked). An aftermarket Android Auto installation on the
+   user's head unit is a possible but unconfirmed interference factor for the Windows
+   environment; a probe report captured there will show which discovery step fails.
 6. **Bridge stringification is defended, not root-caused in Java** — the JS-side
    normalization is robust, but if other plugins ever return nested structures, the same
    pattern (or a Capacitor upgrade check) applies.
