@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Boostline</string>
+    <string name="title_activity_main">Boostline</string>
+    <string name="package_name">app.boostline.logger</string>
+    <string name="custom_url_scheme">app.boostline.logger</string>
+</resources>

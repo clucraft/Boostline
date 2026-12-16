@@ -1,0 +1,22 @@
+[
+	{
+		"pkg": "@capacitor-community/keep-awake",
+		"classpath": "com.getcapacitor.community.keepawake.KeepAwakePlugin"
+	},
+	{
+		"pkg": "@capacitor/filesystem",
+		"classpath": "com.capacitorjs.plugins.filesystem.FilesystemPlugin"
+	},
+	{
+		"pkg": "@capacitor/share",
+		"classpath": "com.capacitorjs.plugins.share.SharePlugin"
+	},
+	{
+		"pkg": "BoostlineNet",
+		"classpath": "app.boostline.logger.plugins.BoostlineNetPlugin"
+	},
+	{
+		"pkg": "BoostlineData",
+		"classpath": "app.boostline.logger.plugins.BoostlineDataPlugin"
+	}
+]

@@ -2097,3 +2097,12 @@ input[type='range'] {
   grid-template-columns: 1fr 1fr;
   gap: 18px;
 }
+
+.page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+  gap: 12px;
+  flex-wrap: wrap;
+}

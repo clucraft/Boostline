@@ -2,9 +2,10 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CH } from '@shared/types'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SampleFrame } from '../src/core/vehicle/adapter'
 import { decodeValue, loadDefinitionFiles, parseDefinitionSet, selectDefinitionSets } from '../src/core/vehicle/definitions'
+import * as discovery from '../src/core/vehicle/discovery'
 import { EnetAdapter, formatSvkEntry, parseSvk, type EnetAdapterOptions } from '../src/core/vehicle/enet'
 import { runProbe } from '../src/core/vehicle/probe'
 import { FAKE_SOFTWARE, FAKE_SVK, FAKE_VIN, FakeGateway, type FakeGatewayOptions } from './fakeGateway'
@@ -237,6 +238,50 @@ describe('EnetAdapter against the fake gateway', () => {
     expect(info.vin).toBe(FAKE_VIN)
   })
 
+  it('falls back to a TCP probe of likely addresses when UDP discovery stays silent', async () => {
+    const gw = await FakeGateway.start()
+    fake = gw
+    vi.spyOn(discovery, 'discoverGateways').mockResolvedValue([])
+    vi.spyOn(discovery, 'candidateHosts').mockReturnValue(['127.0.0.1'])
+    const logs: string[] = []
+    adapter = new EnetAdapter({ kind: 'enet', port: gw.port, discoveryTargets: ['127.0.0.1'], log: (m) => logs.push(m) })
+    const found = await (adapter as unknown as { findGateway(port: number, signal?: AbortSignal): Promise<string> }).findGateway(gw.port)
+    expect(found).toBe('127.0.0.1')
+    expect(logs.join('\n')).toMatch(/probing 127\.0\.0\.1/)
+    vi.restoreAllMocks()
+  })
+
+  it('probes link-local addresses for the ENET kind before the subnet scan', async () => {
+    const gw = await FakeGateway.start()
+    fake = gw
+    vi.spyOn(discovery, 'discoverGateways').mockResolvedValue([])
+    vi.spyOn(discovery, 'candidateHosts').mockReturnValue(['10.9.8.7'])
+    vi.spyOn(discovery, 'linkLocalCandidates').mockReturnValue(['127.0.0.1'])
+    vi.spyOn(discovery, 'subnetHosts').mockReturnValue(['10.9.8.1'])
+    const logs: string[] = []
+    adapter = new EnetAdapter({ kind: 'enet', port: gw.port, discoveryTargets: ['127.0.0.1'], log: (m) => logs.push(m) })
+    const found = await (adapter as unknown as { findGateway(port: number, signal?: AbortSignal): Promise<string> }).findGateway(gw.port)
+    expect(found).toBe('127.0.0.1')
+    expect(logs.join('\n')).toMatch(/link-local addresses/)
+    expect(logs.join('\n')).not.toMatch(/Scanning 1 addresses/)
+    vi.restoreAllMocks()
+  })
+
+  it('scans the local /24 for the ENET kind when nothing listens on the likely addresses', async () => {
+    const gw = await FakeGateway.start()
+    fake = gw
+    vi.spyOn(discovery, 'discoverGateways').mockResolvedValue([])
+    vi.spyOn(discovery, 'candidateHosts').mockReturnValue(['10.9.8.7'])
+    vi.spyOn(discovery, 'linkLocalCandidates').mockReturnValue(['10.9.8.7'])
+    vi.spyOn(discovery, 'subnetHosts').mockReturnValue(['127.0.0.1'])
+    const logs: string[] = []
+    adapter = new EnetAdapter({ kind: 'enet', port: gw.port, discoveryTargets: ['127.0.0.1'], log: (m) => logs.push(m) })
+    const found = await (adapter as unknown as { findGateway(port: number, signal?: AbortSignal): Promise<string> }).findGateway(gw.port)
+    expect(found).toBe('127.0.0.1')
+    expect(logs.join('\n')).toMatch(/Scanning 1 addresses/)
+    vi.restoreAllMocks()
+  })
+
   it('stops the stream on disconnect', async () => {
     const { gw, a } = await connect()
     const frames: SampleFrame[] = []
@@ -337,5 +382,34 @@ describe('probe', () => {
     expect(capture).toContain('00 00 00 05 00 01 f4 12 22 f1 90')
     expect(capture).toMatch(/UDP 127\.0\.0\.1:\d+ RX/)
     for (const r of gw.requests) expect(ALLOWED_SIDS.has(r.uds[0])).toBe(true)
+  })
+
+  it('records why each scanned address did not answer and tries link-local ones for enet', async () => {
+    const gw = await FakeGateway.start({ udp: true })
+    fake = gw
+    tmp = await mkdtemp(join(tmpdir(), 'boostline-probe-'))
+    vi.spyOn(discovery, 'discoverGateways').mockResolvedValue([])
+    // No likely address answers; the gateway is only reachable on the link-local step.
+    vi.spyOn(discovery, 'candidateHosts').mockReturnValue(['127.0.0.2'])
+    vi.spyOn(discovery, 'linkLocalCandidates').mockReturnValue(['127.0.0.1'])
+    vi.spyOn(discovery, 'subnetHosts').mockReturnValue(['127.0.0.3'])
+    const logs: string[] = []
+    const report = await runProbe({
+      kind: 'enet',
+      capturePath: join(tmp, 'capture.txt'),
+      ports: [],
+      hsfzPort: gw.port,
+      discovery: { port: gw.udpPort, targets: ['127.0.0.1'] },
+      log: (m) => logs.push(m),
+      failureNote: (host) => `native connect failed: ${host}`
+    })
+    // The first scan finds nothing on 127.0.0.2; the link-local step discovers the gateway.
+    expect(report.summary).toMatch(new RegExp(`^HSFZ gateway found at 127\\.0\\.0\\.1:${gw.port}`))
+    expect(report.candidates).toContain('127.0.0.1')
+    expect(report.candidates).toContain('127.0.0.2')
+    expect(logs.join('\n')).toMatch(/Trying 1 link-local addresses/)
+    const capture = await readFile(join(tmp, 'capture.txt'), 'utf8')
+    expect(capture).toMatch(/127\.0\.0\.2:\d+ no answer/)
+    vi.restoreAllMocks()
   })
 })

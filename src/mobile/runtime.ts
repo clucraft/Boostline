@@ -1,5 +1,5 @@
 import { Buffer } from 'buffer'
-import { Capacitor } from '@capacitor/core'
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core'
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
 import type { FileWriter, NetworkInterfaceInfo, Runtime, SocketError, TcpSocket, UdpSocket } from '@core/runtime'
 import { BoostlineNet } from './plugins'
@@ -38,8 +38,17 @@ class NativeTcpSocket implements TcpSocket {
         this.pendingWrites = []
         this.emit('connect')
       },
-      (err: Error & { code?: string }) => this.fail(err.message, err.code)
+      (err: Error & { code?: string }) => {
+        rememberConnectFailure(host, err.code ?? err.message)
+        this.fail(err.message, err.code)
+      }
     )
+    // Safety net: a bridge that never answers (or a connect that hangs past the timeout)
+    // must still fail the probe instead of leaving it waiting.
+    setTimeout(() => {
+      if (this.closed || this.id) return
+      this.fail(`TCP connect to ${host}:${port} did not answer (no reply from the network)`)
+    }, CONNECT_TIMEOUT_MS + 2500)
   }
 
   on(event: string, fn: Listener): this {
@@ -121,6 +130,113 @@ class NativeTcpSocket implements TcpSocket {
 const sockets = new Map<string, NativeTcpSocket>()
 let listening = false
 
+/**
+ * TCP connect failure reasons from the native side (host -> recent error codes), for the
+ * diagnostics report. On Android the Capacitor bridge can leave a probe waiting forever
+ * when a connect neither succeeds nor reports an error.
+ */
+const connectFailures = new Map<string, { code: string; at: number }>()
+
+/** Recent native TCP connect failure for a host, if any (within the last minute). */
+export function lastConnectFailure(host: string): { code: string; at: number } | undefined {
+  return connectFailures.get(host)
+}
+
+function rememberConnectFailure(host: string, code: string): void {
+  connectFailures.set(host, { code, at: Date.now() })
+  if (connectFailures.size > 512) {
+    const oldest = [...connectFailures.entries()].sort((a, b) => a[1].at - b[1].at)[0]
+    if (oldest) connectFailures.delete(oldest[0])
+  }
+}
+
+// --------------------------------------------------------------------- UDP
+
+const udpSockets = new Map<string, NativeUdpSocket>()
+
+/** A UDP socket backed by the native plugin, with the events of Node's dgram.Socket. */
+class NativeUdpSocket implements UdpSocket {
+  private readonly listeners = new Map<string, { fn: Listener; once: boolean }[]>()
+  private id: string | null = null
+  private closed = false
+  private _handle: PluginListenerHandle | null = null
+
+  on(event: string, fn: Listener): this {
+    this.listeners.set(event, [...(this.listeners.get(event) ?? []), { fn, once: false }])
+    return this
+  }
+
+  once(event: string, fn: Listener): this {
+    this.listeners.set(event, [...(this.listeners.get(event) ?? []), { fn, once: true }])
+    return this
+  }
+
+  off(event: string, fn: Listener): this {
+    this.listeners.set(event, (this.listeners.get(event) ?? []).filter((l) => l.fn !== fn))
+    return this
+  }
+
+  emit(event: string, ...args: unknown[]): void {
+    const list = this.listeners.get(event) ?? []
+    this.listeners.set(event, list.filter((l) => !l.once))
+    for (const l of list) (l.fn as (...a: unknown[]) => void)(...args)
+  }
+
+  /** Bind to a port; starts listening for UDP data from the native side. */
+  bind(opts: { port: number; address?: string }, callback: () => void): void {
+    if (this.closed) { callback(); return }
+    if (this.id) { callback(); return } // Already bound
+
+    BoostlineNet.udpBind({ port: opts.port || 0 }).then(
+      ({ id: socketId }) => {
+        this.id = socketId
+        udpSockets.set(socketId, this)
+
+        BoostlineNet.addListener('udpData', (e) => {
+          if (e.id !== this.id) return
+          const msg = Buffer.from(e.data, 'base64')
+          const rinfo = { address: e.address, port: e.port }
+          this.emit('message', msg, rinfo)
+        }).then((handle) => {
+          this._handle = handle
+          callback()
+        })
+      },
+      (_err: Error) => {
+        callback()
+      }
+    )
+  }
+
+  setBroadcast(flag: boolean): void {
+    // Broadcast is always enabled on Android. No-op on iOS (unsupported).
+  }
+
+  send(msg: Uint8Array, port: number, address: string, callback: (err: Error | null) => void): void {
+    if (this.closed || !this.id) {
+      callback(new Error('Socket not bound'))
+      return
+    }
+    const base64 = Buffer.from(msg).toString('base64')
+    BoostlineNet.udpSend({ id: this.id, data: base64, host: address, port }).then(
+      () => callback(null),
+      (err: Error) => callback(err)
+    )
+  }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    if (this.id) {
+      void BoostlineNet.udpClose({ id: this.id }).catch(() => undefined)
+      udpSockets.delete(this.id)
+    }
+    this._handle?.remove()
+    this.emit('close')
+  }
+}
+
+/** Start persistent listener for TCP events on native platforms. */
 function listen(): void {
   if (listening || !Capacitor.isNativePlatform()) return
   listening = true
@@ -131,15 +247,50 @@ function listen(): void {
   })
 }
 
+/** Returns true if the platform supports UDP (Android does; iOS does not for broadcast). */
+function supportsUdp(): boolean {
+  return Capacitor.getPlatform() === 'android'
+}
+
 let interfaces: Record<string, NetworkInterfaceInfo[]> = {}
 
-/** Reads the device's network interfaces (call before connecting; the runtime API is synchronous). */
+/**
+ * Reads the device's network interfaces (call before connecting; the runtime API is synchronous).
+ * Android only reports a usable IPv4 address once the interface is up, so the result is cached
+ * and kept until the next refresh (see install.ts / api.ts).
+ */
 export async function refreshInterfaces(): Promise<void> {
-  const { interfaces: list } = await BoostlineNet.interfaces()
-  const next: Record<string, NetworkInterfaceInfo[]> = {}
-  // WiFi and wired (en*) only: not cellular (pdp_ip*), VPN (utun*) or peer-to-peer links.
-  for (const i of list.filter((x) => /^(en|lo)\d/.test(x.name))) next[i.name] = [...(next[i.name] ?? []), { address: i.address, netmask: i.netmask, family: 'IPv4', internal: i.internal }]
-  interfaces = next
+  try {
+    const raw = await BoostlineNet.interfaces()
+    // The Android bridge can deliver the `interfaces` array as a JSON-encoded
+    // string instead of a real array; normalise before filtering.
+    let list = raw?.interfaces
+    if (typeof list === 'string') {
+      try {
+        list = JSON.parse(list)
+      } catch {
+        list = []
+      }
+    }
+    if (!Array.isArray(list)) list = []
+    const next: Record<string, NetworkInterfaceInfo[]> = {}
+    // WiFi and wired only: not cellular (rmnet*, pdp_ip*, ccmni*), VPN (utun*, tun*) or peer-to-peer links.
+    // Android WiFi is wlan0/swlan0; Android predictable names (enx..., eth0, usb0, ...) need \w*, not a single digit.
+    for (const i of list.filter((x) => /^(wlan|swlan|en|eth|usb|lo)\w*/.test(x.name))) {
+      next[i.name] = [...(next[i.name] ?? []), { address: i.address, netmask: i.netmask, family: 'IPv4', internal: i.internal }]
+    }
+    // Keep the previous snapshot when the fresh one is empty: interfaces come up late (the
+    // ENET-over-USB adapter needs seconds after plug-in), and discovery must not lose the
+    // addresses of an earlier, successful read.
+    if (Object.keys(next).length || Object.keys(interfaces).length === 0) {
+      interfaces = next
+    } else {
+      console.warn('[mobile-runtime] refreshInterfaces: native returned no usable interface; keeping previous snapshot')
+    }
+  } catch (err) {
+    console.error('[mobile-runtime] refreshInterfaces failed:', err)
+    throw err
+  }
 }
 
 /** Paths are relative to the app's Documents folder. */
@@ -193,6 +344,10 @@ export const mobileRuntime: Runtime = {
     return new NativeTcpSocket(host, port)
   },
   createUdpSocket: (): UdpSocket => {
+    if (supportsUdp()) {
+      // Android: full UDP support including broadcast for BMW gateway discovery (port 6811).
+      return new NativeUdpSocket()
+    }
     // iOS only allows UDP broadcast with an Apple-granted entitlement; the adapter is
     // found by probing likely addresses over TCP instead.
     throw new Error('UDP broadcast is not available on this device')

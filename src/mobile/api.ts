@@ -9,7 +9,7 @@ import { runProbe } from '@core/vehicle/probe'
 import { readBmwDataPack, type SqlReader } from '@core/bmwdata/importDb'
 import { summarizeBmwData } from '@core/bmwdata/summary'
 import type { BmwDataPack } from '@core/bmwdata/types'
-import { refreshInterfaces } from './runtime'
+import { lastConnectFailure, refreshInterfaces } from './runtime'
 import { BoostlineData } from './plugins'
 import { clearBmwData, dataPath, loadBmwData, loadPresets, loadSettings, saveBmwData, savePresets, saveSettings } from './storage'
 
@@ -145,10 +145,24 @@ export function createMobileApi(): BoostlineApi {
     startRecording: () => session.startRecording(),
     stopRecording: () => session.stopRecording(),
     runProbe: async (opts: ConnectOptions) => {
-      await refreshInterfaces().catch(() => undefined)
+      try {
+        await refreshInterfaces()
+      } catch (err) {
+        // Keep going: the probe itself reports the (empty) interface list, which is the point.
+        console.error('[mobile-api] refreshInterfaces failed, probing anyway:', err)
+      }
       const stamp = new Date().toISOString().replace(/[:.]/g, '-')
       const capturePath = `${await dataPath('Diagnostics')}/probe_${opts.kind}_${stamp}.txt`
-      const report = await runProbe({ kind: opts.kind, host: opts.host, capturePath, log: (m: string) => console.log(`[probe] ${m}`) })
+      const report = await runProbe({
+        kind: opts.kind,
+        host: opts.host,
+        capturePath,
+        log: (m: string) => console.log(`[probe] ${m}`),
+        failureNote: (host) => {
+          const f = lastConnectFailure(host)
+          return f ? `native connect: ${f.code}` : undefined
+        }
+      })
       await Filesystem.writeFile({
         path: capturePath.replace(/\.txt$/, '.json'),
         data: JSON.stringify(report, null, 2),

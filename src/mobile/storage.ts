@@ -76,6 +76,10 @@ export type DataFolder = 'Logs' | 'Dyno' | 'Drag' | 'Definitions' | 'Diagnostics
 
 /** Folder under Documents (created if missing); paths are Documents-relative. */
 export async function dataPath(folder: DataFolder): Promise<string> {
-  await Filesystem.mkdir({ path: folder, directory: Directory.Documents, recursive: true }).catch(() => undefined)
+  try {
+    await Filesystem.stat({ path: folder, directory: Directory.Documents })
+  } catch {
+    await Filesystem.mkdir({ path: folder, directory: Directory.Documents }).catch(() => undefined)
+  }
   return folder
 }
