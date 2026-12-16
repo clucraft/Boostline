@@ -248,11 +248,6 @@ export function discoverGateways(opts: DiscoveryOptions = {}): Promise<Discovere
   const log = opts.log ?? (() => undefined)
   const { signal } = opts
 
-  console.log('[discovery] discoverGateways called, timeout:', timeoutMs, 'ms, targets:', targets.length)
-  if (targets.length > 0) {
-    console.log('[discovery] targets:', targets.slice(0, 5))
-  }
-
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(abortError(signal))
@@ -260,12 +255,9 @@ export function discoverGateways(opts: DiscoveryOptions = {}): Promise<Discovere
     }
     let socket: UdpSocket
     try {
-      console.log('[discovery] creating UDP socket')
       socket = runtime().createUdpSocket()
-      console.log('[discovery] UDP socket created successfully')
     } catch (err) {
       // Platforms without UDP broadcast skip discovery; callers fall back to probing hosts.
-      console.log('[discovery] Discovery unavailable:', (err as Error).message)
       log(`Discovery unavailable: ${(err as Error).message}`)
       resolve([])
       return

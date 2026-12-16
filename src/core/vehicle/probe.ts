@@ -66,8 +66,6 @@ function kindScansSubnet(kind: AdapterKind): boolean {
   return kind === 'enet'
 }
 
-
-
 /** TCP-probes host/port pairs with bounded parallelism and records every failure reason. */
 async function scanPorts(
   hosts: readonly string[],

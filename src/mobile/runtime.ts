@@ -25,7 +25,6 @@ class NativeTcpSocket implements TcpSocket {
   private pendingWrites: Uint8Array[] = []
 
   constructor(host: string, port: number) {
-    console.log('[native-tcp] tcpConnect called to', host + ':' + port, 'timeout:', CONNECT_TIMEOUT_MS, 'ms')
     BoostlineNet.tcpConnect({ host, port, timeoutMs: CONNECT_TIMEOUT_MS }).then(
       ({ id }) => {
         if (this.closed) {
@@ -35,13 +34,11 @@ class NativeTcpSocket implements TcpSocket {
         this.id = id
         netStats.connects++
         sockets.set(id, this)
-        console.log('[native-tcp] tcpConnect success, id:', id)
         for (const data of this.pendingWrites) this.write(data)
         this.pendingWrites = []
         this.emit('connect')
       },
       (err: Error & { code?: string }) => {
-        console.error('[native-tcp] tcpConnect ERROR:', err.message, 'code:', err.code)
         rememberConnectFailure(host, err.code ?? err.message)
         this.fail(err.message, err.code)
       }
@@ -50,7 +47,6 @@ class NativeTcpSocket implements TcpSocket {
     // must still fail the probe instead of leaving it waiting.
     setTimeout(() => {
       if (this.closed || this.id) return
-      console.error(`[native-tcp] tcpConnect to ${host}:${port} never answered; failing`)
       this.fail(`TCP connect to ${host}:${port} did not answer (no reply from the network)`)
     }, CONNECT_TIMEOUT_MS + 2500)
   }
@@ -191,12 +187,10 @@ class NativeUdpSocket implements UdpSocket {
     if (this.closed) { callback(); return }
     if (this.id) { callback(); return } // Already bound
 
-    console.log('[native-udp] udpBind called with port:', opts.port || 0)
     BoostlineNet.udpBind({ port: opts.port || 0 }).then(
       ({ id: socketId }) => {
         this.id = socketId
         udpSockets.set(socketId, this)
-        console.log('[native-udp] udpBind success, socketId:', socketId)
 
         BoostlineNet.addListener('udpData', (e) => {
           if (e.id !== this.id) return
@@ -205,12 +199,10 @@ class NativeUdpSocket implements UdpSocket {
           this.emit('message', msg, rinfo)
         }).then((handle) => {
           this._handle = handle
-          console.log('[native-udp] udpData listener registered')
           callback()
         })
       },
-      (err: Error) => {
-        console.error('[native-udp] udpBind ERROR:', err)
+      (_err: Error) => {
         callback()
       }
     )
@@ -286,9 +278,7 @@ export async function refreshInterfaces(): Promise<void> {
     // Android WiFi is wlan0/swlan0; Android predictable names (enx..., eth0, usb0, ...) need \w*, not a single digit.
     for (const i of list.filter((x) => /^(wlan|swlan|en|eth|usb|lo)\w*/.test(x.name))) {
       next[i.name] = [...(next[i.name] ?? []), { address: i.address, netmask: i.netmask, family: 'IPv4', internal: i.internal }]
-      console.log('[mobile-runtime] refreshInterfaces:', i.name, i.address, i.netmask)
     }
-    console.log('[mobile-runtime] refreshInterfaces: filtered to', Object.keys(next).length, 'interfaces')
     // Keep the previous snapshot when the fresh one is empty: interfaces come up late (the
     // ENET-over-USB adapter needs seconds after plug-in), and discovery must not lose the
     // addresses of an earlier, successful read.
@@ -298,7 +288,7 @@ export async function refreshInterfaces(): Promise<void> {
       console.warn('[mobile-runtime] refreshInterfaces: native returned no usable interface; keeping previous snapshot')
     }
   } catch (err) {
-    console.error('[mobile-runtime] refreshInterfaces ERROR:', err)
+    console.error('[mobile-runtime] refreshInterfaces failed:', err)
     throw err
   }
 }

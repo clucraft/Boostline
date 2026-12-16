@@ -209,7 +209,7 @@ target. Full detail in the autodetection report.
 
 | Component | iOS state |
 | --- | --- |
-| `BoostlineNetPlugin.swift` | **Absent** — `ios/App/App/` has only AppDelegate/SceneDelegate; the TS comment in `plugins.ts` referencing it is stale |
+| `BoostlineNetPlugin.swift` | **Absent** — `ios/App/App/` has only AppDelegate/SceneDelegate |
 | `BoostlineDataPlugin.swift` | **Absent** |
 | UDP broadcast | Blocked by Apple without entitlement; `createUdpSocket()` throws and the core falls back to TCP candidate probing |
 | `cap sync ios` | Configured (`npm run mobile:sync`) but no native plugins to sync |
@@ -239,10 +239,13 @@ rejections / empty results). Any iOS release needs the two native plugins ported
    (currently versionCode 1 / 1.0).
 4. **Asset sync is manual** (`cp dist-mobile → android/app/src/main/assets/public`);
    consider `npx cap sync android` in the build script to avoid drift.
-5. **USB Ethernet path untested with real hardware in this session** — the ENET adapter
-   flow is implemented (interface filter + link-local candidates + transport selection)
-   but was verified on WiFi only; the car/adapter was not connected during the final
-   verification run.
+5. **USB Ethernet path untested with real hardware** — the ENET adapter flow is
+   implemented (interface filter + link-local candidates + transport selection) but was
+   verified on WiFi only; the car/adapter was not connected during the final verification
+   run. Auto-detection also failed on the original Windows desktop build (manual connection
+   to `10.159.20.43` worked there), so this is not an Android-only problem; an aftermarket
+   Android Auto installation on the user's head unit is a possible (unverified) interference
+   factor.
 6. **Bridge stringification is defended, not root-caused in Java** — the JS-side
    normalization is robust, but if other plugins ever return nested structures, the same
    pattern (or a Capacitor upgrade check) applies.

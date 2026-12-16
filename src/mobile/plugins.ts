@@ -2,8 +2,9 @@ import { registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 
 /**
  * Native networking for the vehicle connection.
- * iOS: ios/App/App/BoostlineNetPlugin.swift (TCP + interfaces only; UDP broadcast blocked).
  * Android: android/app/src/main/java/.../plugins/BoostlineNetPlugin.java (TCP + UDP).
+ * iOS: no native plugin yet; the web fallbacks below reject (UDP broadcast is also
+ * blocked by Apple without an entitlement).
  * Socket data crosses the bridge base64-encoded.
  */
 export interface BoostlineNetPlugin {
@@ -24,7 +25,7 @@ export interface BoostlineNetPlugin {
   addListener(event: 'udpData', listener: (e: { id: string; data: string; address: string; port: number }) => void): Promise<PluginListenerHandle>
 }
 
-/** Downloads bmw-unified-db and runs SQL against it (ios/App/App/BoostlineDataPlugin.swift). */
+/** Downloads bmw-unified-db and runs SQL against it (android/.../plugins/BoostlineDataPlugin.java). */
 export interface BoostlineDataPlugin {
   /**
    * Downloads a .sqlite.gz, checks its SHA-256 (when given), unpacks it to a temporary

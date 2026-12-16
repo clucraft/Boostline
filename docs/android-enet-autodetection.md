@@ -163,14 +163,22 @@ precise results. "No HSFZ gateway found" in that run is correct behavior: the
 ENET adapter/car was not connected and the phone was on the home WiFi
 (`192.168.0.0/24`); the user's gateway `10.159.20.43` lives on a different
 network segment. With the ENET cable plugged in (or the phone on the car's
-network), the gateway is found automatically — no manual IP entry.
+network), the gateway should be found automatically — no manual IP entry.
+
+**Testing caveat:** a physical ENET session against the car has not been
+verified in this work. Note also that auto-detection failed on the original
+Windows desktop build as well (manual connection to `10.159.20.43` worked
+there), so the discovery problem is not Android-specific. One hypothesis for
+the user's environment: an aftermarket Android Auto installation on the head
+unit may interfere with gateway discovery — unverified.
 
 ## 6. Cleanup done before delivery
 
 - Temporary debug `probe` launch hook removed (Java `launchOptions` extra +
   `smoke.ts` headless probe branch).
 - Diagnostic `console.log`s added during the bridge investigation removed from
-  `refreshInterfaces()` (the pre-existing per-interface logs kept).
+  `refreshInterfaces()`, `discoverGateways()` and the mobile socket wrappers
+  (functional warning/error logging kept).
 - `npx tsc --noEmit` clean; `gradlew :app:assembleDebug` BUILD SUCCESSFUL;
   APK installed and launched normally without errors.
 
@@ -178,5 +186,8 @@ network), the gateway is found automatically — no manual IP entry.
 
 - Connect the ENET adapter to the car and confirm the gateway
   (`10.159.20.43` or an APIPA `169.254.x.x` address) is found end-to-end;
-  the code handles both cases (step 3 link-local candidates).
-- Push `main` to `origin` when ready (9 local commits pending).
+  the code handles both cases (step 3 link-local candidates). This requires
+  physical hardware and has not been done yet.
+- If discovery still fails with the cable attached, capture a probe report
+  (Settings → probe) — the report records every target, reply and scan result,
+  which will show whether the head unit's Android Auto installation interferes.
